@@ -1,0 +1,236 @@
+#SINGLE-CELL GENE SET ENRICHMENT ANALYSIS
+#Load libraries
+library(Seurat)
+library(patchwork)
+library(dplyr)
+library(ggplot2)
+library(RColorBrewer)
+
+setwd("~/Documents/scRNA-seq/scRNA-seq_AIM_analysis/GEX/CD8")
+seurat_harmony <- readRDS("./seurat_CD8_AP_final.rds")
+
+#Single-cell GSEA using ESCAPE
+remotes::install_github("BorchLab/escape")
+
+if (!require("BiocManager", quietly = TRUE))
+  install.packages("BiocManager")
+BiocManager::install("msigdb")
+
+devtools::install_github("rcastelo/GSVA")
+
+library(msigdb)
+library(escape)
+
+#Get gene sets
+GS.hallmark <- getGeneSets(library = "H")
+
+#Calculate enrichment score
+seurat_harmony <- runEscape(seurat_harmony, 
+                            method = "UCell",
+                            gene.sets = GS.hallmark, 
+                            groups = 5000, 
+                            min.size = 0,
+                            new.assay.name = "escape.UCell")
+
+#Normalization
+seurat_harmony <- performNormalization(seurat_harmony, 
+                                       assay = "escape.UCell", 
+                                       gene.sets = GS.hallmark, 
+                                       scale.factor = seurat_harmony$nFeature_RNA)
+
+#Visualization
+heatmapEnrichment(seurat_harmony, 
+                  group.by = "timepoint",
+                  facet.by = "condition",
+                  gene.set.use = "all",
+                  assay = "escape.UCell_normalized",
+                  palette = "Inferno")
+
+saveRDS(seurat_harmony, "./seurat_CD8_AP_final.rds")
+
+
+#GENE SIGNATURE SCORING
+if (!requireNamespace("BiocManager", quietly=TRUE))
+  install.packages("BiocManager")
+BiocManager::install("UCell")
+
+#Load libraries
+library(Seurat)
+library(UCell)
+library(ggplot2)
+library(msigdbr)
+
+setwd("~/Documents/scRNA-seq/scRNA-seq_AIM_analysis/GEX/CD8")
+seurat_harmony <- readRDS("./seurat_CD8_AP_final.rds")
+
+#Define signatures
+markers <- list()
+
+oxphos_genes <- msigdbr(species = "Homo sapiens", collection = "H", subcategory = NULL) %>%
+  dplyr::filter(gs_name == "HALLMARK_OXIDATIVE_PHOSPHORYLATION")
+markers$OXPHOS <- unique(oxphos_genes$gene_symbol)
+
+glycolysis_genes <- msigdbr(species = "Homo sapiens", collection = "H", subcategory = NULL) %>%
+  dplyr::filter(gs_name == "HALLMARK_GLYCOLYSIS")
+markers$Glycolysis <- unique(glycolysis_genes$gene_symbol)
+
+hypoxia_genes <- msigdbr(species = "Homo sapiens", collection = "H", subcategory = NULL) %>%
+  dplyr::filter(gs_name == "HALLMARK_HYPOXIA")
+markers$Hypoxia <- unique(hypoxia_genes$gene_symbol)
+
+#Run UCell
+seurat_harmony <- AddModuleScore_UCell(seurat_harmony, features = markers)
+
+#Visualization
+signatures <- paste0(names(markers), "_UCell")
+
+for (f in signatures) {
+  p <- VlnPlot(seurat_harmony, features = f, group.by = "timepoint", split.by = "condition", 
+               pt.size = 0, cols = c("CI" = "indianred1", "SR" = "dodgerblue3")) +
+    ggtitle(paste(sub("_UCell", "", f), "Signature")) +
+    labs(x = "", y = "Score") +
+    theme(axis.text.x  = element_text(angle = 0, hjust = 0.5, size = 16, face = "bold"), 
+          axis.title.y = element_text(size = 18, face = "bold"), 
+          axis.text.y  = element_text(size = 14, face = "bold"), 
+          legend.text  = element_text(size = 14, face = "bold"), 
+          legend.key.size = unit(0.6, "cm"))
+  
+  print(p)
+}
+
+#Pseudobulk for statistical analysis
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+
+meta <- seurat_harmony@meta.data
+signatures <- paste0(names(markers), "_UCell")
+
+for (sig in signatures) {
+  
+  #Mean-based pseudobulk
+  pseudobulk_mean <- meta %>%
+    group_by(sample_id, condition) %>%
+    summarise(mean_score = mean(.data[[sig]], na.rm = TRUE), .groups = "drop")
+  
+  #Median-based pseudobulk
+  pseudobulk_median <- meta %>%
+    group_by(sample_id, condition) %>%
+    summarise(median_score = median(.data[[sig]], na.rm = TRUE), .groups = "drop")
+  
+  #Statistical tests
+  p_mean <- wilcox.test(mean_score ~ condition, data = pseudobulk_mean)$p.value
+  p_median <- wilcox.test(median_score ~ condition, data = pseudobulk_median)$p.value
+  
+  #Mean plot
+  p_mean <- ggplot(pseudobulk_mean, aes(x = condition, y = mean_score, color = condition)) +
+    geom_jitter(width = 0.1, size = 3) +
+    geom_boxplot(alpha = 0.3, outlier.shape = NA) +
+    stat_pvalue_manual(
+      data.frame(group1 = "SR",
+                 group2 = "CI",
+                 y.position = max(pseudobulk_mean$mean_score) * 1.05,
+                 label = ifelse(p_mean > 0.06, "ns", sprintf("p = %.3f", p_mean))),
+      label = "label", tip.length = 0.1) +
+    scale_color_manual(values = c("SR" = "dodgerblue1",
+                                  "CI" = "indianred1")) +
+    labs(title = paste("Mean", sub("_UCell", "", sig)), 
+         x = "", 
+         y = "Score") +
+    theme_classic() +
+    theme(plot.title = element_text(hjust = 0.5, size = 15, face = "bold"),
+          axis.text.x = element_text(size = 12, face = "bold"),
+          axis.title.y = element_text(size = 14, face = "bold"),
+          axis.text.y = element_text(size = 12, face = "bold"),
+          legend.position = "none")
+  
+  print(p_mean)
+  
+  #Median plot
+  p_median <- ggplot(pseudobulk_median, aes(x = condition, y = median_score, color = condition)) +
+    geom_jitter(width = 0.1, size = 3) +
+    geom_boxplot(alpha = 0.3, outlier.shape = NA) +
+    stat_pvalue_manual(
+      data.frame(group1 = "SR",
+                 group2 = "CI",
+                 y.position = max(pseudobulk_median$median_score) * 1.05,
+                 label = ifelse(p_median > 0.06, "ns", sprintf("p = %.3f", p_median))),
+      label = "label", tip.length = 0.1) +
+    scale_color_manual(values = c("SR" = "dodgerblue1",
+                                  "CI" = "indianred1")) +
+    labs(title = paste("Median", sub("_UCell", "", sig)), 
+         x = "", 
+         y = "Score") +
+    theme_classic() +
+    theme(plot.title = element_text(hjust = 0.5, size = 15, face = "bold"),
+          axis.text.x = element_text(size = 12, face = "bold"),
+          axis.title.y = element_text(size = 14, face = "bold"),
+          axis.text.y = element_text(size = 12, face = "bold"),
+          legend.position = "none")
+  
+  print(p_median)
+}
+
+#OXPHOS signature per cluster
+VlnPlot(seurat_harmony, features = "OXPHOS_UCell", group.by = "timepoint", 
+        split.by = "condition", idents = "Exhausted", 
+        pt.size = 0, cols = c("CI" = "indianred1", "SR" = "dodgerblue3")) + 
+  ggtitle("OXPHOS Signature - Exhausted Cluster") +
+  labs(x = "", y = "Score") + theme(axis.text.x = element_text(angle = 0, hjust = 0.5, size = 16, face = "bold"),
+                                    axis.title.y = element_text(size = 18, face = "bold"),
+                                    axis.text.y = element_text(size = 14, face = "bold"),
+                                    legend.text = element_text(size = 14, face = "bold"),
+                                    legend.key.size = unit(0.6, "cm"))
+
+
+clusters <- levels(Idents(seurat_harmony))
+
+plots <- list()
+for (cl in clusters) {
+  plots[[cl]] <- VlnPlot(seurat_harmony, features = "OXPHOS_UCell", group.by = "timepoint",
+    split.by = "condition", idents = cl, pt.size = 0, 
+    cols = c("CI" = "indianred1", "SR" = "dodgerblue3")) +
+    ggtitle(paste("OXPHOS Signature - Cluster", cl)) +
+    labs(x = "", y = "Score") +
+    theme(axis.text.x = element_text(angle = 0, hjust = 0.5, size = 16, face = "bold"), 
+          axis.title.y = element_text(size = 18, face = "bold"), 
+          axis.text.y = element_text(size = 14, face = "bold"), 
+          legend.text = element_text(size = 14, face = "bold"), 
+          legend.key.size = unit(0.6, "cm"))
+}
+
+plots[[1]]
+
+#Correlation analyses
+meta <- seurat_harmony@meta.data
+
+cor.test(meta$OXPHOS_UCell[meta$condition == "SR"],
+         meta$Exhaustion_UCell[meta$condition == "SR"],
+         method = "spearman")
+
+cor.test(meta$OXPHOS_UCell[meta$condition == "CI"],
+         meta$Exhaustion_UCell[meta$condition == "CI"],
+         method = "spearman")
+
+library(ggplot2)
+library(patchwork)
+
+p_sr <- ggplot(meta[meta$condition == "SR", ], 
+               aes(x = OXPHOS_UCell, y = Exhaustion_UCell)) +
+  geom_point(alpha = 0.3, size = 0.1, color = "dodgerblue3") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  theme_classic() +
+  labs(title = "SR", x = "OXPHOS score", y = "Exhaustion score") +
+  theme(plot.title = element_text(hjust = 0.5, size = 16, face = "bold"))
+
+p_ci <- ggplot(meta[meta$condition == "CI", ], 
+               aes(x = OXPHOS_UCell, y = Exhaustion_UCell)) +
+  geom_point(alpha = 0.3, size = 0.1, color = "indianred1") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  theme_classic() +
+  labs(title = "CI", x = "OXPHOS score", y = "Exhaustion score") +
+  theme(plot.title = element_text(hjust = 0.5, size = 16, face = "bold"))
+
+p_sr + p_ci
+
+saveRDS(seurat_harmony, "./seurat_CD8_AP_final.rds")
