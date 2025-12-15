@@ -180,8 +180,12 @@ library(clustree)
 clustree(seurat_harmony)
 #resolution = 0.3 seems to be optimal, giving 9 clusters
 seurat_harmony <- FindClusters(seurat_harmony, resolution = 0.3) #Make this resolution default
+#Save R object
+saveRDS(seurat_harmony, "./integrated_CD8_DAA_SR-SR_AP_harmony_0_3.rds")
 
 ##FIGURE 5A - UMAP BY CLUSTER
+#load object
+seurat_harmony<-readRDS("./integrated_CD8_DAA_SR-SR_AP_harmony_0_3.rds")
 #Assign colors to clusters
 library(RColorBrewer)
 custom_colors <- c(
@@ -240,7 +244,95 @@ DimPlot(seurat_harmony_downsampled, group.by = "condition", label = FALSE)+
   ggtitle("SR vs DAA")+
   scale_color_manual(values = c("DAA" = "#ff7300", "SR" = "dodgerblue1"))
 
-##FIGURE S3 - HEATMAP CANONICAL CD8 MARKERS
+##FIGURE S3A - CLUSTER PROPORTION BY SAMPLE
+#Add cluster names
+library(magrittr)
+seurat_harmony@meta.data %<>%
+  mutate(
+    cluster_names = case_when(
+      seurat_clusters == 0 ~ "Memory-like",
+      seurat_clusters == 1 ~ "EEC I",
+      seurat_clusters == 2 ~ "EEC II",
+      seurat_clusters == 3 ~ "TEX-eff",
+      seurat_clusters == 4 ~ "TEMRA",
+      seurat_clusters == 5 ~ "MAIT",
+      seurat_clusters == 6 ~ "TSCM",
+      seurat_clusters == 7 ~ "SLEC",
+      seurat_clusters == 8 ~ "CCR7+"
+    )
+  )
+head(seurat_harmony)
+Idents(seurat_harmony) <- "cluster_names"
+
+#order clusters
+ordered_clusters <- c("Memory-like", "EEC I", "EEC II",
+                      "TEX-eff", "TEMRA",
+                      "MAIT", "TSCM", "SLEC", "CCR7+")
+Idents(seurat_harmony) <- factor(Idents(seurat_harmony), levels = ordered_clusters)
+levels(Idents(seurat_harmony))
+
+##Calculate number of cells per cluster
+nrow(seurat_harmony@meta.data) #Total number of cells = 27125
+library(data.table)
+library(magrittr)
+meta_data <- seurat_harmony@meta.data %>% as.data.table
+head(meta_data)
+count_cells <- meta_data[, .N, by = c("orig.ident", "cluster_names")] #Count cells per combination of sample and cluster
+
+cluster_order <- meta_data[, .(cluster_names = unique(cluster_names)), 
+                           by = seurat_clusters][order(as.numeric(seurat_clusters))]$cluster_names
+meta_data[, cluster_names := factor(cluster_names, levels = cluster_order)]
+
+cells_per_cluster <- meta_data[, .N, by = c("cluster_names", "orig.ident")] %>% 
+  dcast(cluster_names ~ orig.ident, value.var = "N")
+cells_per_cluster
+
+
+write_xlsx(cells_per_cluster, "./cells_per_cluster_CD8_DAA_SR-SR_AP_0-3.xlsx")
+
+#Calculate the proportion of each cluster in each sample
+numeric_columns <- cells_per_cluster[, -1]  #Exclude the first column "seurat_clusters"
+cluster_proportions <- sweep(numeric_columns, 2, colSums(numeric_columns, na.rm = TRUE), "/")
+cluster_proportions <- cbind(cluster_names = cells_per_cluster$cluster_names, cluster_proportions)
+cluster_proportions
+write_xlsx(cluster_proportions, "./cluster_proportions_CD8_DAA_SR-SR_AP_0-3.xlsx")
+
+#Make a stacked bar plot
+library(reshape2)
+cluster_proportions <- melt(cluster_proportions) #Convert the data into long format
+
+#plot with custom colours as UMAP
+cluster_colors <- setNames(
+  c(
+    "#77aadd",  # Memory-like
+    "#ee8866",  # EEC I
+    "#eedd88",  # EEC II
+    "#ffaabb",  # TEX-eff
+    "#99ddff",  # TEMRA
+    "#44bb99",  # MAIT
+    "#bbcc33",  # TSCM
+    "#aaaa00",  # SLEC
+    "#555555"   # CCR7+
+  ),
+  ordered_clusters
+)
+
+library(ggplot2)
+ggplot(cluster_proportions, aes(x = variable, y = value, fill = cluster_names)) +
+  geom_bar(stat = "identity", color = "black", size = 0.3, width = 0.75, alpha = 0.85) +
+  scale_fill_manual(values = cluster_colors) +
+  labs(x = "", y = "Proportion", fill = "Clusters") +
+  theme_classic() + 
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 10, face = "bold"),
+    axis.title.y = element_text(size = 14, face = "bold"),
+    axis.text.y = element_text(size = 12, face = "bold"),
+    legend.title = element_text(size = 12, face = "bold"),
+    legend.text = element_text(size = 10, face = "bold"),
+    legend.key.size = unit(0.4, "cm")
+  )
+
+##FIGURE S3B - HEATMAP CANONICAL CD8 MARKERS
 library(scater)
 library(SingleCellExperiment)
 
@@ -261,14 +353,13 @@ n_features <- length(markers_CD8)
 p <- plotGroupedHeatmap(
   sce,
   features = markers_CD8,
-  group = "seurat_clusters",
+  group = "cluster_names",
   scale = TRUE,
   center = TRUE,
   zlim = c(-3, 3)
 )
 
-ggsave("CD8_heatmap_r_0-3.png", plot = p, width = 8, height = 0.3 * n_features, dpi = 600)
-
+ggsave("CD8_heatmap_r_0-3_cluster_names.png", plot = p, width = 8, height = 0.3 * n_features, dpi = 600)
 
 ##FIGURE 5C - DIFFERENTIAL ABUNDANCE ANALYSIS
 #Load libraries
@@ -286,7 +377,7 @@ BiocManager::install("edgeR")
 setwd("~/Documents/Postdoc CRCHUM/ScRNAseq analysis/CD8_DAA_SR-SR")
 
 #load R object
-seurat_harmony <- readRDS("#name of the file")
+seurat_harmony <- readRDS("./integrated_CD8_DAA_SR-SR_AP_harmony_0_3.rds")
 
 #Convert Seurat to SingleCellExperiment
 seurat_harmony <- JoinLayers(seurat_harmony)
@@ -302,17 +393,18 @@ colnames(colData(sce))[colnames(colData(sce)) == "ident"] <- "cluster"
 # Replace cluster IDs with names
 cluster_names <- c(
   "0" = "Memory-like",
-  "1" = "Effector Activated I",
-  "2" = "Effector Activated II",
-  "3" = "Exhausted",
+  "1" = "EEC I",
+  "2" = "EEC II",
+  "3" = "TEX-eff",
   "4" = "TEMRA",
   "5" = "MAIT",
-  "6" = "Naive-like",
-  "7" = "Effector",
+  "6" = "TSCM",
+  "7" = "SLEC",
   "8" = "CCR7+"
 )
 
 sce$cluster <- cluster_names[as.character(sce$cluster)]
+sce$condition <- ifelse(grepl("^DAA", sce$orig.ident), "DAA", "SR")
 
 #Set abundances
 abundances <- table(sce$cluster, sce$orig.ident) 
