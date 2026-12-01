@@ -373,8 +373,8 @@ CI_counts$CI_proportion <- CI_counts$CI_total / sum(CI_counts$CI_total)
 ##Combine SR and CI proportions and plot
 total_proportions <- data.frame(
   cluster_names = cells_per_cluster$cluster_names,
-  SR = SR_counts$SR_proportion,
-  CI = CI_counts$CI_proportion
+  CI = CI_counts$CI_proportion,
+  SR = SR_counts$SR_proportion
 )
 total_proportions
 write_xlsx(total_proportions, "./total_proportions_CD8_AP.xlsx")
@@ -417,10 +417,10 @@ CI_FU_counts$CI_FU_proportion <- CI_FU_counts$CI_FU_total / sum(CI_FU_counts$CI_
 
 total_proportions <- data.frame(
   cluster_names = cells_per_cluster$cluster_names,
-  SR_EA = SR_EA_counts$SR_EA_proportion,
-  SR_FU = SR_FU_counts$SR_FU_proportion,
   CI_EA = CI_EA_counts$CI_EA_proportion,
-  CI_FU = CI_FU_counts$CI_FU_proportion
+  CI_FU = CI_FU_counts$CI_FU_proportion,
+  SR_EA = SR_EA_counts$SR_EA_proportion,
+  SR_FU = SR_FU_counts$SR_FU_proportion
 )
 total_proportions
 write_xlsx(total_proportions, "./proportions_cond_time_CD8_AP.xlsx")
